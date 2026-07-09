@@ -136,3 +136,13 @@ CHECKLIST
   [ ] 5. Generate the zigzag sweeps and run MC-GPU (Stage 4)
   [ ] 6. Build the listmode + ASTRA geometry data (Stage 5)
   [ ] 7. Reconstruct
+
+================================================================================
+THINGS TO BE CAREFUL
+================================================================================
+
+  1. [Blank phantom assumes voxelId 0 is always air]
+   Convert_Bern_CT_to_VoxelIDs.py:63 builds the blank phantom as
+   `np.zeros(...)` — i.e. assumes voxelId 0 is air. If Air happens to 
+   be any other value the 'blank' air phantom should be filled with that value 
+   instead.
