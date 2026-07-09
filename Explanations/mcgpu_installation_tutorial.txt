@@ -118,18 +118,4 @@ CHECKLIST
   [ ] Set Makefile paths + -gencode arch flag, then `make`
   [ ] ldd the binary — clean
   [ ] mpirun -n 1 ./MC-GPU_v1.5b.x test_input.in runs without error
-  [ ] Continue with full_simulation_pipeline.txt (material-conversion tool
-      is a separate build, see that document)
 
-================================================================================
-OPEN QUESTIONS FOR NEXT INSTALL
-================================================================================
-
-  1. Does MC-GPU_v1.5b.x need CUDA 12.3 specifically, or does any recent
-     toolkit work? (This repo's binary happens to be built against 12.3.)
-  2. Minimum supported GPU compute capability.
-  3. DIDSR's license/citation terms for using VICTRE_MCGPU.
-
-================================================================================
-End of document
-================================================================================
