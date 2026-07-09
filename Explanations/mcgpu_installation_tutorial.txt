@@ -1,0 +1,135 @@
+================================================================================
+  INSTALLING MC-GPU (VICTRE_MCGPU) — BEGINNER TUTORIAL
+  CT_GHENT_SIMS repository
+================================================================================
+
+OVERVIEW
+--------
+This covers building MC-GPU_v1.5b.x, the GPU Monte Carlo X-ray simulator
+used throughout this repo (see full_simulation_pipeline.txt), from DIDSR's
+VICTRE_MCGPU repository:
+
+  https://github.com/DIDSR/VICTRE_MCGPU
+
+CUDA + MPI code, originally by Andreu Badal, extended by DIDSR for VICTRE.
+
+Note: the material-conversion tool (MC-GPU_create_material_data.x) used
+elsewhere in this repo's pipeline is a separate build (Fortran + PENELOPE,
+not covered here — PENELOPE source isn't generally available).
+
+================================================================================
+STAGE 0 — PREREQUISITES
+================================================================================
+
+  1. NVIDIA GPU + driver          (check: nvidia-smi)
+  2. CUDA Toolkit                 (check: nvcc --version)
+  3. OpenMPI                      (check: mpicc --version)
+     MC-GPU always runs under MPI, even for a single GPU.
+  4. gcc/g++                      (check: gcc --version)
+  5. zlib (for gzip-ed input files) and git
+
+If more than one CUDA version is installed (e.g. several /usr/local/cuda-*
+directories), don't assume the `nvcc` on PATH is the one you want — pick
+one explicitly and use its full path in Stage 3.
+
+================================================================================
+STAGE 1 — CLONE
+================================================================================
+
+  git clone https://github.com/DIDSR/VICTRE_MCGPU.git
+  cd VICTRE_MCGPU
+
+You should see MC-GPU_v1.5b.cu, MC-GPU_v1.5b.h, MC-GPU_kernel_v1.5b.cu, and
+a Makefile (or a small build shell script).
+
+================================================================================
+STAGE 2 — PATCH BEFORE BUILDING
+================================================================================
+
+The stock source compiles as-is, but this repo's pipeline needs two code
+changes on top of upstream. Skip these and you get a binary that builds
+fine but produces wrong results or silently truncates a run.
+
+  1. MC-GPU_v1.5b.cu — helical detector translation.
+     Upstream only translates the source between projections; the detector
+     stays fixed, so source and detector drift apart over a helical/zigzag
+     scan (the kind Generate_ct_sweeps.py runs). In `set_CT_trajectory()`,
+     right after the detector center is rotated, add:
+
+       detector_data[i].center.x += (i-1)*translation_helical*source_data[0].axis_of_rotation.x;
+       detector_data[i].center.y += (i-1)*translation_helical*source_data[0].axis_of_rotation.y;
+       detector_data[i].center.z += (i-1)*translation_helical*source_data[0].axis_of_rotation.z;
+
+  2. MC-GPU_v1.5b.h — raise two hard-coded limits:
+       MAX_NUM_PROJECTIONS   720  ->  3600
+       MAX_MATERIALS          15  ->  80
+     A multi-sweep scan can exceed 720 total projections, and this repo's
+     material list (bern_materials_db.py) has more than 15 entries.
+
+================================================================================
+STAGE 3 — CONFIGURE THE MAKEFILE AND BUILD
+================================================================================
+
+In the Makefile, set:
+  - CC / CUDA_PATH / CUDA_LIB_PATH -> the CUDA install you picked in Stage 0
+  - OPENMPI_PATH                   -> your system's OpenMPI include dir
+  - a `-gencode=arch=compute_XX,code=sm_XX` flag matching your GPU's
+    compute capability (e.g. RTX 4090 -> 89, RTX 2080 -> 75,
+    GTX 1080 -> 61, GTX 780 -> 50) — the stock Makefile doesn't set one.
+
+Then:
+
+  make
+
+which runs (with your own paths substituted):
+
+  nvcc MC-GPU_v1.5b.cu -o MC-GPU_v1.5b.x \
+      -m64 -O3 -use_fast_math -DUSING_MPI \
+      -gencode=arch=compute_XX,code=sm_XX \
+      -I. -I<cuda_include_path> -I<openmpi_include_path> \
+      -lcudart -lm -lz -lmpi --ptxas-options=-v
+
+Common build failures:
+  - MPI headers not found -> check `mpicc`/`mpirun` work and OPENMPI_PATH
+    is correct (often /usr/lib/<arch>/openmpi/include or /usr/include/openmpi).
+  - nvcc rejects your gcc as host compiler -> your gcc is newer than this
+    CUDA version supports; install an older gcc and point CUDA at it.
+  - "unsupported gpu architecture" -> wrong/missing -gencode flag, or your
+    CUDA toolkit predates your GPU's compute capability.
+
+================================================================================
+STAGE 4 — VERIFY IT WORKS
+================================================================================
+
+  ldd ./MC-GPU_v1.5b.x                       # no "not found" libraries
+  mpirun -n 1 ./MC-GPU_v1.5b.x test_input.in
+
+Always invoke MC-GPU through `mpirun -n 1 <exe> <input.in>`, even for one
+GPU — that's how Generate_ct_sweeps.py calls it. Adapt test.in from the
+repo root for a quick test input.
+
+================================================================================
+CHECKLIST
+================================================================================
+
+  [ ] GPU driver + CUDA + OpenMPI + gcc/g++ installed
+  [ ] git clone https://github.com/DIDSR/VICTRE_MCGPU.git
+  [ ] Apply the 2 code patches (Stage 2)
+  [ ] Set Makefile paths + -gencode arch flag, then `make`
+  [ ] ldd the binary — clean
+  [ ] mpirun -n 1 ./MC-GPU_v1.5b.x test_input.in runs without error
+  [ ] Continue with full_simulation_pipeline.txt (material-conversion tool
+      is a separate build, see that document)
+
+================================================================================
+OPEN QUESTIONS FOR NEXT INSTALL
+================================================================================
+
+  1. Does MC-GPU_v1.5b.x need CUDA 12.3 specifically, or does any recent
+     toolkit work? (This repo's binary happens to be built against 12.3.)
+  2. Minimum supported GPU compute capability.
+  3. DIDSR's license/citation terms for using VICTRE_MCGPU.
+
+================================================================================
+End of document
+================================================================================
