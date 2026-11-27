@@ -1,0 +1,186 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{gray}{0.95}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, framerule=0pt,
+  columns=fullflexible, keepspaces=true,
+  xleftmargin=4pt, xrightmargin=4pt,
+  aboveskip=6pt, belowskip=6pt,
+}
+\newcommand{\f}[1]{\texttt{#1}}
+\setlist{itemsep=2pt,topsep=4pt}
+
+\title{XCAT Pipeline (Schneider Materials)\\[2pt]\large Quick reference}
+\date{27 November 2026 \quad--\quad branch \texttt{xcat-materials}}
+\author{}
+
+\begin{document}
+\maketitle
+\vspace{-2.5em}
+
+\section{What it is}
+The pipeline turns an XCAT attenuation phantom into an MC-GPU voxel phantom
+plus the materials MC-GPU needs. Materials come from the Schneider
+HU$\to$material parameterisation (TOPAS file \f{HUtoMaterialSchneider.txt}):
+25 tissue compositions over HU sections from $-1000$ to $2996$, plus a
+HU$\to$density curve.
+
+It lives next to the Bern pipeline and shares \f{Utils\_Materials.py} with it
+read-only: XCAT only calls its functions, and no Bern file is modified.
+
+\paragraph{History.} This was the original pipeline. It was moved to
+\f{Deprecated/Schneider} (commit \f{9692b2d}) and its helpers were removed from
+\f{utils.py} (\f{654431e}) when the Bern pipeline took over. Branch
+\f{xcat-materials} restores it with the Bern-era improvements.
+
+\begin{center}
+\begin{tikzpicture}[
+  node distance=5mm and 9mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\small,
+              minimum height=10mm, text width=33mm, fill=gray!8},
+  data/.style={align=center, font=\footnotesize\ttfamily, text width=36mm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+  \node[data] (in) {XCAT atn .bin\\+ log};
+  \node[box, right=of in] (s1) {1. Convert\\HU / voxelId};
+  \node[data, right=of s1] (o1) {\_HU.bin\\\_voxelId.bin\\\_blank.bin};
+  \node[data, below=10mm of in] (db) {schneider\_\\materials\_db.py};
+  \node[box, right=of db] (s2) {2. PENELOPE\\material.x};
+  \node[box, right=of s2] (s3) {3. MC-GPU\\materials + list};
+  \node[data, below=5mm of s3] (o3) {*.mcgpu\\material\_list\_xcat.txt};
+  \draw[arr] (in) -- (s1);
+  \draw[arr] (s1) -- (o1);
+  \draw[arr] (db) -- (s2);
+  \draw[arr] (s2) -- node[above, font=\footnotesize] {.mat} (s3);
+  \draw[arr] (s3) -- (o3);
+  \draw[arr, dashed] (db) -- (s1);
+\end{tikzpicture}
+\end{center}
+
+\section{Files}
+\begin{description}[font=\ttfamily\normalfont\ttfamily, style=nextline, leftmargin=1.5em, itemsep=4pt]
+\item[schneider\_materials\_db.py] Data only: \f{HU\_SECTIONS}, \f{MATERIALS}
+  (\f{Schneider01}--\f{25}, elements with $Z$ and weight fraction) and the
+  density curve (\f{DENSITY\_*} plus 3996 \f{DENSITY\_CORRECTION} factors).
+  Generated once from the \f{.txt}; edit the \f{.py} from now on. The \f{.txt}
+  is kept only as the source reference and no code reads it.
+\item[Utils\_XCAT.py] \f{parse\_xcat\_log}, \f{hu\_to\_density\_schneider},
+  \f{partition\_edges} / \f{hu\_to\_voxel\_ids}, \f{build\_voxel\_materials},
+  \f{build\_penelope\_materials}, \f{check\_dir\_only\_has} (directory guard).
+\item[Convert\_XCAT\_phantom\_to\_HU\_VoxelIDS.py] Step 1: phantom $\to$ HU / voxelId / blank.
+\item[Generate\_PENELOPE\_materials\_XCAT.py] Step 2: PENELOPE \f{.mat} files.
+\item[Generate\_MCGPU\_materials\_and\_list\_XCAT.py] Step 3: \f{.mcgpu} files and material list.
+\end{description}
+
+\section{Key idea: partitions}
+Each of the 25 HU sections is split into $N$ equal-width partitions
+(\f{--n-partitions}, default 3), giving $25N$ voxelIds (at most 256, since they
+are stored as \f{uint8}).
+\begin{itemize}
+  \item All partitions of a section share \emph{one} composition and one
+        \f{.mcgpu} file.
+  \item Each partition gets its \emph{own} density: the Schneider curve
+        evaluated at the partition's HU midpoint.
+\end{itemize}
+So density varies within a tissue class, unlike Bern (one density per
+material). The converter and the material-list generator both use
+\f{partition\_edges()}, so \textbf{\f{--n-partitions} must be the same in
+steps 1 and 3.}
+
+VoxelId $i$ covers HU in $[e_i, e_{i+1})$. HU below $-1000$ maps to voxelId 0
+(air); HU above $2996$ maps to the last voxelId (titanium). Before the fix,
+out-of-range HU silently became air.
+
+\paragraph{Schneider density curve.} For HU in density section $k$:
+\[
+  \rho(\mathrm{HU}) = \bigl(a_k + b_k\,(c_k + \mathrm{HU})\bigr)\cdot
+  C\!\left[\operatorname{clip}(\operatorname{round}(\mathrm{HU}),\,-1000,\,2995) + 1000\right]
+\]
+with $a_k$ = \f{DENSITY\_OFFSET}, $b_k$ = \f{DENSITY\_FACTOR},
+$c_k$ = \f{DENSITY\_FACTOR\_OFFSET} and $C$ = \f{DENSITY\_CORRECTION}.
+
+\section{How to run}
+
+\subsection*{1. Phantom $\to$ HU / voxelId / blank}
+\begin{lstlisting}
+python Convert_XCAT_phantom_to_HU_VoxelIDS.py \
+    --input XCAT/whole_body_phantom_atn_1.bin \
+    --log   XCAT/whole_body_phantom_log \
+    --n-partitions 3
+\end{lstlisting}
+The input is \f{float32} attenuation in 1/pixel with shape $(Z,Y,X)$ taken from
+the log (array size, start/end slice, pixel/slice width). It is converted to
+1/cm and then
+\[
+  \mathrm{HU} = 1000\,\frac{\mu - \mu_\text{water}}{\mu_\text{water}},
+\]
+with $\mu_\text{water}$ read from the log (``Body (water)'' in the 1/cm block).
+Outputs written next to the input: \f{<stem>\_HU.bin} (\f{int16}),
+\f{<stem>\_voxelId.bin} (\f{uint8}) and \f{<stem>\_blank.bin}. It also prints
+the \f{PHANTOM\_N*}, \f{VOXEL\_SIZE\_*} and centred \f{PHANTOM\_OFFSET\_*}
+values for \f{Sim\_config.py}.
+
+\subsection*{2. PENELOPE \f{.mat} files (one per composition, 25 total)}
+\begin{lstlisting}
+python Generate_PENELOPE_materials_XCAT.py \
+    --output-dir   pendbase/material_inputs_xcat/ \
+    --pendbase-dir pendbase/
+\end{lstlisting}
+The nominal density passed to \f{material.x} is the curve value at the section
+midpoint; MC-GPU rescales per voxel anyway.
+
+\subsection*{3. MC-GPU \f{.mcgpu} files + material list}
+\begin{lstlisting}
+python Generate_MCGPU_materials_and_list_XCAT.py \
+    --PENELOPE-mat-dir pendbase/material_inputs_xcat/ \
+    --mcgpu-output-dir MC-GPU_materials_xcat/ \
+    --mcgpu-exe        MC-GPU_create_material_data.x \
+    --n-partitions     3
+# optional: --e-min-keV 5 --e-max-keV 150 --n-points 1495
+\end{lstlisting}
+Writes \f{material\_list\_xcat.txt} ($25N$ lines) in the current directory.
+
+\subsection*{4. Simulation}
+Set \f{PHANTOM\_FILE}, \f{PHANTOM\_*}/\f{VOXEL\_SIZE\_*} and \f{MATERIALS} in
+\f{Sim\_config.py} by hand. That file is shared with Bern and currently holds
+the Bern values. Then run \f{Generate\_ct\_sweeps.py} as usual.
+
+\section{Gotchas}
+\begin{itemize}
+  \item \textbf{Use dedicated directories for steps 2 and 3.} The shared runners
+        in \f{Utils\_Materials.py} process every \f{.in}/\f{.mat} in the
+        directory, so mixing with Bern/GATE files would re-run them. The XCAT
+        scripts refuse to run if they find foreign files, or if
+        \f{--output-dir} is \f{pendbase/} itself.
+  \item Old runs produced \f{MATERIAL1..25.mat} in \f{pendbase/}; the new names
+        are \f{Schneider01..25}. The old files are unused.
+  \item The Bern converter has the same out-of-range$\to$air behaviour. It is
+        not fixed there on purpose; its data stays inside its sections
+        ($-1024$ to $2559$ HU).
+\end{itemize}
+
+\section{Verification when restoring (27 Nov 2026)}
+On \f{XCAT/whole\_body\_phantom\_atn\_1.bin} ($150\times150\times600$,
+0.3125\,cm voxels):
+\begin{itemize}
+  \item HU, voxelId and blank files byte-identical to the old code.
+  \item All 75 material-list densities identical to the old list.
+  \item Real \f{material.x} and \f{MC-GPU\_create\_material\_data.x} runs
+        produced 25 \f{.mat} and 25 \f{.mcgpu} files.
+\end{itemize}
+
+\end{document}
