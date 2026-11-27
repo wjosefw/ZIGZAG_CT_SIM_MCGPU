@@ -1,0 +1,112 @@
+XCAT PIPELINE (Schneider materials) — quick reference
+=====================================================
+
+What it is
+----------
+Turns an XCAT attenuation phantom into an MC-GPU voxel phantom plus the
+materials MC-GPU needs. Materials come from the Schneider HU->material
+parameterisation (TOPAS file HUtoMaterialSchneider.txt): 25 tissue
+compositions over HU sections from -1000 to 2996, plus a HU->density curve.
+
+It lives next to the Bern pipeline and shares Utils_Materials.py with it
+(read-only: XCAT only calls its functions). Bern files are not touched.
+
+History: this was the original pipeline. It was moved to Deprecated/Schneider
+(commit 9692b2d) and its helpers removed from utils.py (654431e) when the Bern
+pipeline took over. Branch xcat-materials restores it with the Bern-era
+improvements.
+
+
+Files
+-----
+schneider_materials_db.py   Data only. HU_SECTIONS, MATERIALS (Schneider01..25:
+                            elements with Z + weight fraction) and the density
+                            curve (DENSITY_* + 3996 DENSITY_CORRECTION factors).
+                            Generated once from HUtoMaterialSchneider.txt; edit
+                            the .py directly from now on. The .txt is kept only
+                            as the source reference, no code reads it.
+Utils_XCAT.py               parse_xcat_log, hu_to_density_schneider,
+                            partition_edges / hu_to_voxel_ids (HU -> voxelId),
+                            build_voxel_materials (one entry per voxelId),
+                            build_penelope_materials, check_dir_only_has (guard).
+Convert_XCAT_phantom_to_HU_VoxelIDS.py
+Generate_PENELOPE_materials_XCAT.py
+Generate_MCGPU_materials_and_list_XCAT.py
+
+
+Key idea: partitions
+--------------------
+Each of the 25 HU sections is split into N equal-width partitions
+(--n-partitions, default 3) -> 25*N voxelIds (max 256, uint8).
+  - All partitions of a section share ONE composition / .mcgpu file.
+  - Each partition gets its OWN density: the Schneider curve evaluated at the
+    partition's HU midpoint.
+So density varies within a tissue class, unlike Bern (one density per material).
+The converter and the material-list generator both use partition_edges(), so
+--n-partitions MUST be the same in step 1 and step 3.
+
+voxelId i covers HU [edges[i], edges[i+1]). HU below -1000 -> voxelId 0 (air);
+HU above 2996 -> last voxelId (titanium). (Before the fix, out-of-range HU
+silently became air.)
+
+
+How to run
+----------
+1) Phantom -> HU / voxelId / blank  (outputs written next to the input)
+
+   python Convert_XCAT_phantom_to_HU_VoxelIDS.py \
+       --input XCAT/whole_body_phantom_atn_1.bin \
+       --log   XCAT/whole_body_phantom_log \
+       --n-partitions 3
+
+   Input is float32 attenuation in 1/pixel, shape (Z, Y, X) read from the log
+   (array_size, start/end slice, pixel/slice width). Converted to 1/cm, then
+   HU = 1000 * (mu - mu_water) / mu_water, with mu_water read from the log
+   ("Body (water)" in the 1/cm block).
+   Writes <stem>_HU.bin (int16), <stem>_voxelId.bin (uint8), <stem>_blank.bin.
+   Prints the PHANTOM_N*, VOXEL_SIZE_* and centred PHANTOM_OFFSET_* values for
+   Sim_config.py.
+
+2) PENELOPE .mat files (one per composition, 25 total)
+
+   python Generate_PENELOPE_materials_XCAT.py \
+       --output-dir   pendbase/material_inputs_xcat/ \
+       --pendbase-dir pendbase/
+
+   Nominal density passed to material.x = curve value at the section midpoint
+   (MC-GPU rescales per voxel anyway).
+
+3) MC-GPU .mcgpu files + material list
+
+   python Generate_MCGPU_materials_and_list_XCAT.py \
+       --PENELOPE-mat-dir pendbase/material_inputs_xcat/ \
+       --mcgpu-output-dir MC-GPU_materials_xcat/ \
+       --mcgpu-exe        MC-GPU_create_material_data.x \
+       --n-partitions     3
+   Optional: --e-min-keV 5 --e-max-keV 150 --n-points 1495
+
+   Writes material_list_xcat.txt (25*N lines) in the current directory.
+
+4) Simulation: set PHANTOM_FILE, PHANTOM_*/VOXEL_SIZE_* and MATERIALS in
+   Sim_config.py by hand (it is shared with Bern and currently holds the Bern
+   values), then run Generate_ct_sweeps.py as usual.
+
+
+Gotchas
+-------
+- Use DEDICATED dirs for steps 2 and 3. The shared runners in
+  Utils_Materials.py process every .in / .mat in the directory, so mixing with
+  Bern/GATE files would re-run them. The XCAT scripts refuse to run if they
+  find foreign files, or if --output-dir is pendbase/ itself.
+- Old runs produced MATERIAL1..25.mat in pendbase/; the new names are
+  Schneider01..25. The old files are unused.
+- The Bern converter has the same out-of-range->air behaviour (not fixed there
+  on purpose; its data stays inside its sections, -1024..2559 HU).
+
+
+Verification done when restoring (2026-11-27)
+---------------------------------------------
+On XCAT/whole_body_phantom_atn_1.bin (150x150x600, 0.3125 cm):
+HU, voxelId and blank files byte-identical to the old code; all 75 material
+list densities identical; real material.x and MC-GPU_create_material_data.x
+runs produced 25 .mat and 25 .mcgpu files.

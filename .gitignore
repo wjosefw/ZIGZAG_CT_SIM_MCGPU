@@ -32,6 +32,8 @@ XCAT/
 Deprecated/
 Deprecated/Schneider
 material_list_bern.txt
+material_list_xcat.txt
+MC-GPU_materials_xcat/
 view_raw.ipynb
 MC-GPU_v1.5b.x
 MC-GPU_create_material_data.x
